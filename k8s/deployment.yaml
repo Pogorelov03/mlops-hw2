@@ -39,8 +39,8 @@ spec:
 
       containers:
         - name: inference
-          image: mnist-hw2:v1-db
-          imagePullPolicy: Never
+          image: ghcr.io/pogorelov03/mlops-hw2:v1@sha256:bc8fb41131444639ce721797b3613ff3f3b78b4a8585aaba342f8c0b17aeca91
+          imagePullPolicy: IfNotPresent
 
           ports:
             - name: http

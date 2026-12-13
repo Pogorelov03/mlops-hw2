@@ -1,0 +1,35 @@
+
+transport: http
+port: 8080
+request_path: inference_request.json
+model_name: mnist
+
+rolling_update:
+  enabled: true
+  image: ghcr.io/pogorelov03/mlops-hw2:v2@sha256:933983eb9e42375baae2975dac89100062a6ef38fed9eb875bef997e22077ec5
+  initial_version: "1"
+  updated_version: "2"
+
+hpa:
+  enabled: true
+  min_replicas: 2
+  max_replicas: 3
+  cpu_target: 70
+
+feature_db:
+  enabled: true
+  type: postgresql
+  service: feature-db
+  port: 5432
+  secret: inference-db
+  request_path: feature_request.json
+  table: features
+  feature_id: sample-1
+  update_sql: >
+    UPDATE features
+    SET pixels = array_fill(1.0::real, ARRAY[784])
+    WHERE feature_id = 'sample-1';
+  restore_sql: >
+    UPDATE features
+    SET pixels = array_fill(0.0::real, ARRAY[784])
+    WHERE feature_id = 'sample-1';

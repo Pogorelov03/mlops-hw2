@@ -1,244 +1,529 @@
-# MLOps HW1 — MNIST Inference Service
+# MLOps HW2 — Kubernetes MNIST Inference Service
 
-REST-сервис классификации рукописных цифр с интерфейсом Open Inference Protocol V2, контейнеризацией, автоматическими тестами и публикацией образа в GitHub Container Registry.
+Сервис классификации рукописных цифр на основе модели MNIST в формате ONNX с интерфейсом Open Inference Protocol V2, развёрнутый в Kubernetes.
 
-## Модель
+Проект является продолжением [MLOps HW1](https://github.com/Pogorelov03/mlops-hw1).
 
-- Источник: [onnxmodelzoo/mnist-8 на Hugging Face](https://huggingface.co/onnxmodelzoo/mnist-8).
-- Формат: ONNX.
-- Исполнение: `onnx.reference.ReferenceEvaluator`.
-- Вход: `FP32`, размерность `[1, 1, 28, 28]`.
-- Выход: `FP32`, размерность `[1, 10]`.
-- Поддерживается одно изображение на запрос.
-- Модель включена в образ; скачивание при запуске не требуется.
+## 1. Технологический стек
 
-## Зависимости
+- Python 3.12
+- FastAPI и Uvicorn
+- ONNX ReferenceEvaluator
+- NumPy
+- PostgreSQL и Psycopg
+- Docker и Docker Buildx
+- Kubernetes и Minikube
+- GitHub Actions
+- GitHub Container Registry
 
-Прямые зависимости сервиса:
+## 2. Архитектура
 
-- FastAPI;
-- Uvicorn;
-- ONNX;
-- NumPy.
+```mermaid
+flowchart TD
+    Client[HTTP Client] --> S[ClusterIP Service: inference]
+    S --> P1[Inference Pod 1]
+    S --> P2[Inference Pod 2]
+    S -.-> P3[Inference Pod 3]
+    HPA[HPA: 2-3 replicas] --> D[Deployment]
+    D --> P1
+    D --> P2
+    D -.-> P3
+    CM[ConfigMap] --> D
+    Secret[Secret] --> D
+    Secret --> DB[PostgreSQL]
+    P1 --> PVC[(Model PVC)]
+    P2 --> PVC
+    P3 --> PVC
+    HF[Hugging Face] --> J[Model Download Job]
+    J --> PVC
+    P1 --> DB
+    P2 --> DB
+    P3 --> DB
+    CI[GitHub Actions] --> GHCR[GHCR: AMD64 / ARM64]
+    GHCR --> D
+```
 
-Версии прямых зависимостей закреплены в `requirements.txt`.
-
-Locust используется отдельно для нагрузочного тестирования и не входит в Docker-образ сервиса.
-
-## Проверенный образ
-
-Registry: GitHub Container Registry.
-
-Образ, к которому относятся финальные нагрузочные результаты и SBOM:
+## 3. Структура проекта
 
 ```text
-ghcr.io/pogorelov03/mlops-hw1@sha256:0202848afe171b1e5b54d034fb401ef043cc70a2448cec98a3b3d6c0d7ed7787
+mlops-hw2/
+├── .github/workflows/
+│   └── ci-cd.yml
+├── app/
+│   ├── main.py
+│   ├── model.py
+│   └── features.py
+├── benchmark/
+│   └── hpa_load.py
+├── k8s/
+│   ├── deployment.yaml
+│   ├── service.yaml
+│   ├── configmap.yaml
+│   ├── pvc.yaml
+│   ├── job.yaml
+│   ├── hpa.yaml
+│   ├── secret.yaml
+│   └── database.yaml
+├── models/
+│   └── mnist.onnx
+├── tests/
+├── inference_request.json
+├── feature_request.json
+├── check.yaml
+├── Dockerfile
+├── requirements.txt
+└── README.md
 ```
 
-Архитектура: `linux/amd64`. На Apple Silicon используется эмуляция AMD64.
+## 4. Kubernetes-ресурсы
 
-Тег `latest` может изменяться. Для воспроизведения результатов используйте ссылку по digest.
-
-## Запуск
-
-Задайте ссылку на проверенный образ:
-
-```bash
-IMAGE='ghcr.io/pogorelov03/mlops-hw1@sha256:0202848afe171b1e5b54d034fb401ef043cc70a2448cec98a3b3d6c0d7ed7787'
-```
-
-Скачайте образ:
-
-```bash
-docker pull --platform linux/amd64 "$IMAGE"
-```
-
-Запустите сервис:
-
-```bash
-docker run --rm \
-  --name mnist-server \
-  --platform linux/amd64 \
-  --cpus=4 \
-  --memory=16g \
-  -p 127.0.0.1:8080:8080 \
-  "$IMAGE"
-```
-
-Сервис доступен по адресу `http://127.0.0.1:8080`.
-
-Параметр `--memory=16g` задаёт верхний лимит контейнера. Фактически доступная память также ограничена ресурсами Docker-хоста или Docker Desktop VM.
-
-Контейнер работает от непривилегированного пользователя и имеет встроенный healthcheck.
-
-## API
-
-Интерфейс реализован на основе [Open Inference Protocol V2 REST](https://github.com/kserve/open-inference-protocol/blob/main/specification/protocol/inference_rest.md).
-
-| Метод | Endpoint | Назначение |
+| Ресурс | Имя | Назначение |
 |---|---|---|
-| GET | `/v2` | Метаданные сервера |
-| GET | `/v2/health/live` | Проверка работоспособности |
-| GET | `/v2/health/ready` | Проверка готовности |
-| GET | `/v2/models/mnist` | Метаданные модели |
-| GET | `/v2/models/mnist/ready` | Готовность модели |
-| POST | `/v2/models/mnist/infer` | Выполнение inference |
+| Deployment | inference | Реплики inference-сервиса |
+| Service | inference | ClusterIP, HTTP 8080 |
+| ConfigMap | inference-config | MODEL_NAME и MODEL_PATH |
+| PVC | inference-data | Хранение модели |
+| Job | model-download | Загрузка модели |
+| HPA | inference | Масштабирование по CPU |
+| Secret | inference-db | Учётные данные PostgreSQL |
+| Deployment | feature-db | База признаков |
+| Service | feature-db | PostgreSQL, TCP 5432 |
+| ConfigMap | feature-db-init | Инициализация базы |
 
-Для endpoints модели также поддерживается версия `1`:
+### Ресурсы inference-контейнера
+
+| Ресурс | Requests | Limits |
+|---|---:|---:|
+| CPU | 250m | 1000m |
+| RAM | 256Mi | 512Mi |
+
+Начальное количество реплик — 2.
+
+## 5. Контейнерные образы
+
+Образы опубликованы в публичном GitHub Container Registry:
+
+- `ghcr.io/pogorelov03/mlops-hw2:v1`
+- `ghcr.io/pogorelov03/mlops-hw2:v2`
+
+Поддерживаемые архитектуры:
+
+- linux/amd64
+- linux/arm64
+
+Версия v1:
 
 ```text
-/v2/models/mnist/versions/1
-/v2/models/mnist/versions/1/ready
-/v2/models/mnist/versions/1/infer
+ghcr.io/pogorelov03/mlops-hw2:v1@sha256:bc8fb41131444639ce721797b3613ff3f3b78b4a8585aaba342f8c0b17aeca91
 ```
 
-Swagger UI: `http://127.0.0.1:8080/docs`.
+Версия v2:
 
-Проверка готовности:
+```text
+ghcr.io/pogorelov03/mlops-hw2:v2@sha256:933983eb9e42375baae2975dac89100062a6ef38fed9eb875bef997e22077ec5
+```
+
+В Deployment используется фиксированный digest образа. Версии различаются значением MODEL_VERSION, которое возвращается в метаданных и inference-ответах.
+
+Авторизация в GHCR для скачивания образов не требуется.
+
+## 6. Развёртывание
+
+### Требования
+
+- Kubernetes-кластер.
+- kubectl.
+- StorageClass с поддержкой динамического выделения томов.
+- Metrics Server для работы HPA.
+- Доступ к GHCR, Docker Hub и Hugging Face.
+
+### Локальный кластер Minikube
 
 ```bash
-curl -fsS http://127.0.0.1:8080/v2/health/ready
+minikube start --driver=docker --cpus=4 --memory=4096
+minikube addons enable metrics-server
 ```
 
-Получение сигнатуры модели:
+При отсутствии отдельного kubectl:
 
 ```bash
-curl -fsS http://127.0.0.1:8080/v2/models/mnist
+alias kubectl='minikube kubectl --'
 ```
 
-Имена входного и выходного тензоров необходимо брать из метаданных модели.
-
-Данные входного тензора могут передаваться плоским массивом из 784 чисел или вложенным массивом размерности `[1, 1, 28, 28]`. Значения должны быть конечными и представимыми в FP32. Входы, приводящие к неконечному результату вычисления, отклоняются.
-
-Поле `parameters`, если задано, проверяется на уровнях запроса, входного и запрошенного выходного тензора. Допустим объект со значениями типов string, number и boolean. Специальная семантика параметров сервисом не реализована.
-
-Ошибки обрабатываются с соответствующим HTTP-статусом и JSON-полем `error`.
-
-## Автоматические тесты
-
-Проверка inference с получением сигнатуры из metadata:
+Проверка административных прав:
 
 ```bash
-python3 test_request.py
+kubectl auth can-i '*' '*' --all-namespaces
 ```
 
-Запуск набора тестов:
+### Применение манифестов
 
 ```bash
-BASE_URL=http://127.0.0.1:8080 python3 tests/test_fuzzing.py
+kubectl create namespace hw2-check
+
+kubectl apply -f k8s/ -n hw2-check
+
+kubectl wait --for=condition=complete \
+  job/model-download -n hw2-check --timeout=300s
+
+kubectl rollout status deployment/feature-db \
+  -n hw2-check --timeout=300s
+
+kubectl rollout status deployment/inference \
+  -n hw2-check --timeout=300s
 ```
 
-Набор включает 20 тестовых методов. Локальная проверка исправленного контейнера завершилась успешно: 20 из 20.
-
-Проверяются:
-
-- health и metadata endpoints;
-- обычные и версионные inference endpoints;
-- плоские и вложенные данные;
-- случайные числовые входы;
-- неизвестные модели и версии;
-- отсутствующие и некорректные поля;
-- размерности и типы тензоров;
-- NaN, Infinity и переполнение;
-- запрошенный выходной тензор;
-- корректные и некорректные `parameters` на трёх уровнях;
-- формат ошибки при некорректном UTF-8;
-- работоспособность после ошибочных запросов.
-
-Проверка совместимости установленных зависимостей:
+Проверка состояния:
 
 ```bash
-docker exec mnist-server python -m pip check
+kubectl get deployments,pods,svc,pvc,jobs,hpa \
+  -n hw2-check
 ```
 
-## CI/CD
+## 7. Модель и постоянное хранилище
 
-Конфигурация: `.github/workflows/ci-cd.yml`.
+Источник модели: [onnxmodelzoo/mnist-8](https://huggingface.co/onnxmodelzoo/mnist-8).
 
-Pipeline выполняет:
+Параметры модели:
 
-1. Получение исходного кода.
-2. Сборку образа `linux/amd64`.
-3. Проверку локального размера образа относительно лимита 1 000 000 000 байт.
-4. Запуск контейнера с лимитами 4 CPU и 16 GiB.
-5. Ожидание готовности.
-6. Проверку зависимостей.
-7. Inference и fuzzing-тесты.
-8. Публикацию образа после успешных проверок.
+- Формат: ONNX.
+- Вход: FP32, [1, 1, 28, 28].
+- Выход: FP32, [1, 10].
+- Входной тензор: Input3.
+- Выходной тензор: Plus214_Output_0.
 
-Проверка локального размера через Docker не заменяет измерение сжатых слоёв в registry.
+Job model-download скачивает модель из фиксированной ревизии Hugging Face, проверяет SHA256 и сохраняет файл на PVC.
 
-Образ публикуется с тегами `latest` и SHA коммита. Публикация из pull request отключена.
+PVC имеет размер 100Mi и режим ReadWriteOnce.
 
-Автоматический запуск настроен для изменений приложения, модели, тестов, зависимостей, Dockerfile и конфигурации сборки. Изменения документации, SBOM и нагрузочных результатов сами по себе не запускают пересборку. Также доступен ручной запуск.
+Контрольная сумма модели:
 
-Поэтому коммит с отчётами может быть новее коммита сборки. Связь отчётов с образом определяется его digest.
+```text
+2f06e72de813a8635c9bc0397ac447a601bdbfa7df4bebc278723b958831c9bf
+```
 
-Запуски: [GitHub Actions](https://github.com/Pogorelov03/mlops-hw1/actions).
+Обе inference-реплики монтируют том в `/models` с параметром `readOnly: true`.
 
-## SBOM
+Init-контейнер ожидает появления файла модели. При пересоздании Pod повторная загрузка модели не требуется.
 
-Актуальный список компонентов сохранён в `sbom.spdx.json`.
+## 8. Конфигурация через ConfigMap
 
-SBOM сформирован Docker Scout для образа по digest, указанному в разделе «Проверенный образ».
+```yaml
+MODEL_NAME: "mnist"
+MODEL_PATH: "/models/mnist.onnx"
+```
 
-Команда генерации:
+Приложение получает значения через переменные окружения.
+
+Проверка изменения имени модели:
 
 ```bash
-docker scout sbom --format spdx "$IMAGE" > sbom.spdx.json
+kubectl patch configmap inference-config \
+  -n hw2-check --type merge \
+  -p '{"data":{"MODEL_NAME":"mnist-test"}}'
+
+kubectl rollout restart deployment/inference -n hw2-check
+
+kubectl rollout status deployment/inference -n hw2-check
 ```
 
-Проверка синтаксиса JSON:
+После перезапуска метаданные доступны по пути `/v2/models/mnist-test`.
+
+Восстановление исходного имени:
 
 ```bash
-python3 -m json.tool sbom.spdx.json > /dev/null
+kubectl patch configmap inference-config \
+  -n hw2-check --type merge \
+  -p '{"data":{"MODEL_NAME":"mnist"}}'
+
+kubectl rollout restart deployment/inference -n hw2-check
+
+kubectl rollout status deployment/inference -n hw2-check
 ```
 
-SBOM описывает состав образа. Сам по себе он не подтверждает отсутствие уязвимостей.
+## 9. Health probes
 
-## Нагрузочное тестирование
+| Probe | Endpoint | Период |
+|---|---|---:|
+| Startup | /v2/health/ready | 2 с |
+| Readiness | /v2/health/ready | 5 с |
+| Liveness | /v2/health/live | 10 с |
 
-Финальные результаты получены 13 декабря 2026 года на Apple M2 с эмуляцией AMD64.
+Модель загружается до начала обслуживания HTTP-запросов.
 
-| Users | Requests | RPS | Avg, ms | P95, ms | P99, ms | Errors |
-|---:|---:|---:|---:|---:|---:|---:|
-| 1 | 6360 | 106.34 | 9.28 | 11 | 11 | 0 |
-| 10 | 8823 | 147.39 | 67.68 | 72 | 84 | 0 |
-| 50 | 8776 | 146.61 | 335.19 | 360 | 380 | 0 |
-| 100 | 8675 | 144.92 | 661.47 | 710 | 740 | 0 |
-| 200 | 8664 | 144.76 | 1251.56 | 1400 | 1400 | 0 |
+Реплика переходит в Ready после успешной загрузки модели и проверки readinessProbe.
 
-Всего выполнено **41 298 inference-запросов**, ошибок inference не зарегистрировано.
+При удалении Pod Deployment автоматически восстанавливает необходимое количество реплик.
 
-Максимальное среднее RPS среди пяти прогонов — **147,39 при 10 пользователях**. Это результат данного эксперимента, а не гарантированная производительность сервиса.
+## 10. Проверка inference
 
-Подробная методология и ограничения: [BENCHMARK.md](BENCHMARK.md).
+### Доступ внутри кластера по DNS
 
-Актуальные первичные результаты: [benchmark/results/final-0202848/](benchmark/results/final-0202848/).
+```bash
+kubectl run curl-test \
+  -n hw2-check \
+  --image=curlimages/curl:8.12.1 \
+  --restart=Never \
+  --command -- \
+  curl -fsS http://inference:8080/v2/models/mnist
 
-Результаты непосредственно в `benchmark/results/` относятся к предыдущему эксперименту и сохранены как история. Они не используются в приведённой выше таблице.
+kubectl logs curl-test -n hw2-check
+```
 
-## Структура проекта
+### Доступ через port-forward
 
-- `app/main.py` — REST API и проверка запросов.
-- `app/model.py` — загрузка и исполнение модели.
-- `models/mnist.onnx` — предобученная модель.
-- `requirements.txt` — прямые зависимости.
-- `Dockerfile` — сборка и запуск контейнера.
-- `.github/workflows/ci-cd.yml` — CI/CD.
-- `test_request.py` — пример inference-запроса.
-- `tests/test_fuzzing.py` — автоматические тесты.
-- `benchmark/locustfile.py` — сценарий нагрузки.
-- `benchmark/results/final-0202848/` — актуальные результаты.
-- `BENCHMARK.md` — нагрузочный отчёт.
-- `sbom.spdx.json` — SBOM проверенного образа.
+```bash
+kubectl port-forward \
+  -n hw2-check service/inference 8081:8080
+```
 
-## Ограничения воспроизводимости
+В отдельном терминале:
 
-Для повторного запуска используйте образ по digest.
+```bash
+curl -fsS http://localhost:8081/v2/models/mnist
+```
 
-Базовый образ в Dockerfile задан тегом, а версии транзитивных Python-зависимостей не полностью закреплены. Поэтому новая сборка того же исходного кода может иметь другой состав и digest.
+Inference-запрос:
 
-## Репозиторий
+```bash
+curl -fsS http://localhost:8081/v2/models/mnist/infer \
+  -H "Content-Type: application/json" \
+  -d @inference_request.json
+```
 
-https://github.com/Pogorelov03/mlops-hw1
+Сервис возвращает десять выходных оценок модели. Предсказанный класс определяется через argmax.
+
+Для тестового массива из 784 нулевых значений предсказанный класс — 5.
+
+## 11. Rolling Update и Rollback
+
+Обновление Deployment до версии v2:
+
+```bash
+kubectl set image deployment/inference \
+  -n hw2-check \
+  inference=ghcr.io/pogorelov03/mlops-hw2:v2@sha256:933983eb9e42375baae2975dac89100062a6ef38fed9eb875bef997e22077ec5
+
+kubectl rollout status deployment/inference -n hw2-check
+```
+
+Проверка метаданных:
+
+```bash
+curl -fsS http://localhost:8081/v2/models/mnist
+```
+
+При необходимости port-forward следует запустить повторно после обновления Pod.
+
+Откат:
+
+```bash
+kubectl rollout undo deployment/inference -n hw2-check
+
+kubectl rollout status deployment/inference -n hw2-check
+```
+
+Результат испытания опубликованных образов:
+
+| Этап | Реплика 1 | Реплика 2 |
+|---|---|---|
+| Исходное состояние | v1 | v1 |
+| Rolling Update | v2 | v2 |
+| Rollback | v1 | v1 |
+
+Версии подтверждены посредством запросов метаданных непосредственно к каждой готовой реплике.
+
+## 12. Horizontal Pod Autoscaler
+
+Параметры HPA:
+
+- Минимальное количество реплик: 2.
+- Максимальное количество реплик: 3.
+- Целевая утилизация CPU: 70% относительно CPU requests.
+- Scale-up stabilization: 0 секунд.
+- Scale-down stabilization: 30 секунд.
+
+Мониторинг:
+
+```bash
+kubectl get hpa -n hw2-check
+kubectl top pods -n hw2-check
+```
+
+Для нагрузочного тестирования используется `benchmark/hpa_load.py`.
+
+Запуск генератора нагрузки:
+
+```bash
+kubectl run hpa-load \
+  -n hw2-check \
+  --image=ghcr.io/pogorelov03/mlops-hw2:v1@sha256:bc8fb41131444639ce721797b3613ff3f3b78b4a8585aaba342f8c0b17aeca91 \
+  --restart=Never \
+  --command -- \
+  python -u -c "$(cat benchmark/hpa_load.py)"
+```
+
+Наблюдение за масштабированием:
+
+```bash
+kubectl get hpa -n hw2-check -w
+```
+
+### Результаты локального нагрузочного испытания
+
+| Этап | Количество реплик |
+|---|---:|
+| До нагрузки | 2 |
+| Под нагрузкой | 3 |
+| После снятия нагрузки | 2 |
+
+Пиковая утилизация CPU относительно requests составила 372%.
+
+При финальном развёртывании опубликованного образа в чистом namespace:
+
+- ScalingActive: True.
+- AbleToScale: True.
+- CPU в состоянии низкой нагрузки: 3%.
+- Количество реплик: 2.
+
+## 13. База признаков PostgreSQL
+
+PostgreSQL развёрнут отдельным Deployment и доступен через ClusterIP Service `feature-db`.
+
+Учётные данные передаются inference-сервису и PostgreSQL через Secret `inference-db`.
+
+Таблица признаков:
+
+```sql
+CREATE TABLE features (
+    feature_id TEXT PRIMARY KEY,
+    pixels REAL[] NOT NULL,
+    CHECK (cardinality(pixels) = 784)
+);
+```
+
+Тестовая запись: `sample-1`.
+
+При передаче параметра `feature_id` inference-сервис получает входные признаки из PostgreSQL и использует их вместо значений входного тензора запроса.
+
+Пример запроса:
+
+```bash
+curl -fsS http://localhost:8081/v2/models/mnist/infer \
+  -H "Content-Type: application/json" \
+  -d @feature_request.json
+```
+
+### Изменение признаков
+
+```bash
+kubectl exec -n hw2-check deployment/feature-db -- \
+  sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "UPDATE features SET pixels = array_fill(1.0::real, ARRAY[784]) WHERE feature_id = '\''sample-1'\'';"'
+```
+
+Повторное выполнение того же inference-запроса приводит к изменению выходного тензора.
+
+### Восстановление исходных признаков
+
+```bash
+kubectl exec -n hw2-check deployment/feature-db -- \
+  sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "UPDATE features SET pixels = array_fill(0.0::real, ARRAY[784]) WHERE feature_id = '\''sample-1'\'';"'
+```
+
+### Результаты локального эксперимента
+
+| Показатель | До изменения | После изменения |
+|---|---:|---:|
+| Значение пикселей | 0.0 | 1.0 |
+| Предсказанный класс | 5 | 6 |
+| Максимальная выходная оценка | 0.140219 | 2.764682 |
+
+Евклидово расстояние между выходными тензорами: 5.716360.
+
+Максимальная абсолютная разница: 3.360522.
+
+Таким образом, изменение признаков в PostgreSQL влияет на результат inference при неизменном HTTP-запросе.
+
+## 14. CI/CD
+
+GitHub Actions выполняет:
+
+1. Checkout исходного кода.
+2. Настройку QEMU и Docker Buildx.
+3. Сборку тестового AMD64-образа.
+4. Проверку размера образа.
+5. Запуск тестового контейнера.
+6. Проверку readiness.
+7. Проверку Python-зависимостей.
+8. Inference- и fuzzing-тесты.
+9. Публикацию двух версий образа для AMD64 и ARM64.
+10. Проверку опубликованных манифестов образов.
+
+[Успешный запуск GitHub Actions](https://github.com/Pogorelov03/mlops-hw2/actions/runs/49123334625).
+
+## 15. Результаты испытаний
+
+Тестовое окружение:
+
+- MacBook Air M2, 8 ГБ RAM.
+- Minikube с Docker driver.
+- Одноузловой Kubernetes-кластер.
+- Архитектура ARM64.
+
+| Критерий | Результат |
+|---|---|
+| Две готовые inference-реплики | PASS |
+| Фиксация образа через SHA256 | PASS |
+| CPU/RAM requests и limits | PASS |
+| ClusterIP и DNS | PASS |
+| Метаданные через port-forward | PASS |
+| Inference через port-forward | PASS |
+| Изменение MODEL_NAME | PASS |
+| Загрузка модели через Job | PASS |
+| Монтирование PVC в readOnly | PASS |
+| Восстановление удалённого Pod | PASS |
+| Повторное использование модели с PVC | PASS |
+| Startup, readiness и liveness probes | PASS |
+| Rolling Update | PASS |
+| Rollback | PASS |
+| HPA: 2 → 3 → 2 | PASS |
+| PostgreSQL через Secret | PASS |
+| Изменение inference при изменении признаков | PASS |
+| Публичные образы AMD64 и ARM64 | PASS |
+| Развёртывание в чистом namespace | PASS |
+
+Финальное развёртывание опубликованного образа:
+
+- Inference Deployment: 2/2 Ready.
+- PostgreSQL Deployment: 1/1 Ready.
+- Model Download Job: Complete.
+- Время выполнения Job: 3 секунды.
+- PVC: Bound, 100Mi.
+- Перезапуски контейнеров при первоначальной проверке: 0.
+- Потребление RAM одной inference-репликой: 68Mi.
+
+Нагрузочный эксперимент HPA и эксперимент с изменением признаков проведены на локальных сборках. Финальные образы GHCR дополнительно проверены на развёртывание, inference, получение признаков, обновление и откат.
+
+## 16. Ограничения
+
+- PVC с режимом ReadWriteOnce протестирован в одноузловом кластере. Для многоузлового размещения может потребоваться совместимое общее хранилище или совместное размещение Pod на одном узле.
+- PostgreSQL предназначен для учебного эксперимента и использует emptyDir.
+- Учётные данные в Secret являются демонстрационными и не предназначены для production.
+- Версии v1 и v2 используют одинаковые веса модели и различаются метаданными.
+- Для HPA необходим работающий Metrics Server.
+
+## 17. Остановка окружения
+
+Остановка локального кластера с сохранением ресурсов:
+
+```bash
+minikube stop
+```
+
+Удаление тестового namespace и его ресурсов:
+
+```bash
+kubectl delete namespace hw2-check
+```
+
+Последняя команда также удаляет PVC в этом namespace и может привести к удалению данных тома.
