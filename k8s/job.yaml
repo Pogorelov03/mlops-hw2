@@ -1,0 +1,84 @@
+
+apiVersion: batch/v1
+kind: Job
+
+metadata:
+  name: model-download
+
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 300
+
+  template:
+    spec:
+      restartPolicy: OnFailure
+
+      containers:
+        - name: downloader
+          image: python:3.12-slim
+
+          securityContext:
+            runAsUser: 0
+
+          command:
+            - python
+            - -c
+
+          args:
+            - |
+              import hashlib
+              import os
+              import urllib.request
+              from pathlib import Path
+
+              url = (
+                  "https://huggingface.co/"
+                  "onnxmodelzoo/mnist-8/resolve/"
+                  "a19f9a8c2333de1df9b03f10f5739f468b699a1a/"
+                  "mnist-8.onnx"
+              )
+
+              expected = (
+                  "2f06e72de813a8635c9bc0397ac447a601"
+                  "bdbfa7df4bebc278723b958831c9bf"
+              )
+
+              target = Path("/models/mnist.onnx")
+              temporary = Path("/models/mnist.onnx.tmp")
+
+              def valid(path):
+                  return (
+                      path.is_file()
+                      and hashlib.sha256(
+                          path.read_bytes()
+                      ).hexdigest() == expected
+                  )
+
+              if valid(target):
+                  print("Model already exists. Skipping download.")
+              else:
+                  print("Downloading model from Hugging Face")
+
+                  with urllib.request.urlopen(url, timeout=60) as response:
+                      temporary.write_bytes(response.read())
+
+                  if not valid(temporary):
+                      raise RuntimeError("Model checksum mismatch")
+
+                  temporary.chmod(0o644)
+                  os.replace(temporary, target)
+
+                  print("Model downloaded successfully")
+
+              print(f"Model path: {target}")
+              print(f"Model size: {target.stat().st_size} bytes")
+              print(f"SHA256: {expected}")
+
+          volumeMounts:
+            - name: model-data
+              mountPath: /models
+
+      volumes:
+        - name: model-data
+          persistentVolumeClaim:
+            claimName: inference-data

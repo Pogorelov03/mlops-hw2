@@ -1,5 +1,5 @@
 
-name: CI/CD - MNIST Inference Service
+name: CI/CD - Kubernetes MNIST Inference
 
 on:
   push:
@@ -16,15 +16,6 @@ on:
 
   pull_request:
     branches: [main]
-    paths:
-      - "app/**"
-      - "models/**"
-      - "requirements.txt"
-      - "Dockerfile"
-      - ".dockerignore"
-      - ".github/workflows/**"
-      - "tests/**"
-      - "test_request.py"
 
   workflow_dispatch:
 
@@ -37,7 +28,6 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-
       - name: Checkout repository
         uses: actions/checkout@v6
 
@@ -45,53 +35,46 @@ jobs:
         run: |
           echo "IMAGE_NAME=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
 
-      - name: Build Docker image
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build test image
         run: |
-          docker build \
+          docker buildx build \
             --platform linux/amd64 \
-            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
-            -t "$IMAGE_NAME:latest" \
-            -t "$IMAGE_NAME:$GITHUB_SHA" \
-            .
+            --build-arg MODEL_VERSION=1 \
+            --load \
+            -t mnist-ci:v1 .
 
       - name: Check image size
         run: |
-          SIZE=$(docker image inspect "$IMAGE_NAME:latest" --format '{{.Size}}')
-
+          SIZE=$(docker image inspect mnist-ci:v1 --format '{{.Size}}')
           echo "Image size: $SIZE bytes"
+          test "$SIZE" -lt 1000000000
 
-          if [ "$SIZE" -ge 1000000000 ]; then
-            echo "Image exceeds 1 GB limit"
-            exit 1
-          fi
-
-      - name: Run Docker container
+      - name: Run test container
         run: |
           docker run -d \
             --name mnist-server \
-            --cpus=4 \
-            --memory=16g \
             -p 127.0.0.1:8080:8080 \
-            "$IMAGE_NAME:latest"
+            mnist-ci:v1
 
-      - name: Wait for server readiness
+      - name: Wait for readiness
         run: |
-          for i in $(seq 1 30); do
+          for i in $(seq 1 60); do
             if curl -fsS http://localhost:8080/v2/health/ready; then
-              echo "Server is ready"
               exit 0
             fi
             sleep 2
           done
-
-          echo "Server failed to start"
           docker logs mnist-server
           exit 1
 
-      - name: Check Python dependencies
-        run: |
-          docker exec mnist-server python -m pip check
-          docker exec mnist-server python -m pip list
+      - name: Check dependencies
+        run: docker exec mnist-server python -m pip check
 
       - name: Run inference and fuzzing tests
         run: |
@@ -106,7 +89,7 @@ jobs:
         if: always()
         run: docker rm -f mnist-server || true
 
-      - name: Login to GitHub Container Registry
+      - name: Login to GHCR
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -115,8 +98,21 @@ jobs:
             -u "$GITHUB_ACTOR" \
             --password-stdin
 
-      - name: Publish Docker image
+      - name: Build and publish both versions
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         run: |
-          docker push "$IMAGE_NAME:latest"
-          docker push "$IMAGE_NAME:$GITHUB_SHA"
+          for VERSION in 1 2; do
+            docker buildx build \
+              --platform linux/amd64,linux/arm64 \
+              --build-arg MODEL_VERSION="$VERSION" \
+              --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+              -t "$IMAGE_NAME:v$VERSION" \
+              -t "$IMAGE_NAME:v$VERSION-$GITHUB_SHA" \
+              --push .
+          done
+
+      - name: Inspect published images
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          docker buildx imagetools inspect "$IMAGE_NAME:v1"
+          docker buildx imagetools inspect "$IMAGE_NAME:v2"

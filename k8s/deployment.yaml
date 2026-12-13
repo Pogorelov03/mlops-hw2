@@ -1,0 +1,125 @@
+
+apiVersion: apps/v1
+kind: Deployment
+
+metadata:
+  name: inference
+
+spec:
+  replicas: 2
+
+  selector:
+    matchLabels:
+      app: inference
+
+  template:
+    metadata:
+      labels:
+        app: inference
+
+    spec:
+      initContainers:
+        - name: wait-for-model
+          image: busybox:1.37.0
+
+          command:
+            - sh
+            - -c
+            - |
+              until [ -s /models/mnist.onnx ]; do
+                echo "Waiting for model file..."
+                sleep 2
+              done
+              echo "Model file is available"
+
+          volumeMounts:
+            - name: model-data
+              mountPath: /models
+              readOnly: true
+
+      containers:
+        - name: inference
+          image: mnist-hw2:v1-db
+          imagePullPolicy: Never
+
+          ports:
+            - name: http
+              containerPort: 8080
+
+          startupProbe:
+            httpGet:
+              path: /v2/health/ready
+              port: 8080
+            periodSeconds: 2
+            timeoutSeconds: 3
+            failureThreshold: 30
+
+          readinessProbe:
+            httpGet:
+              path: /v2/health/ready
+              port: 8080
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+
+          livenessProbe:
+            httpGet:
+              path: /v2/health/live
+              port: 8080
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+
+          env:
+            - name: MODEL_NAME
+              valueFrom:
+                configMapKeyRef:
+                  name: inference-config
+                  key: MODEL_NAME
+
+            - name: MODEL_PATH
+              valueFrom:
+                configMapKeyRef:
+                  name: inference-config
+                  key: MODEL_PATH
+            
+            - name: DB_HOST
+              value: "feature-db"
+
+            - name: DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: inference-db
+                  key: username
+
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: inference-db
+                  key: password
+
+            - name: DB_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: inference-db
+                  key: database
+
+
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+
+            limits:
+              cpu: "1000m"
+              memory: "512Mi"
+
+          volumeMounts:
+            - name: model-data
+              mountPath: /models
+              readOnly: true
+
+      volumes:
+        - name: model-data
+          persistentVolumeClaim:
+            claimName: inference-data

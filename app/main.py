@@ -1,4 +1,5 @@
-
+import psycopg
+from app.features import load_features
 import numpy as np
 
 from fastapi import FastAPI, Body, HTTPException, Request
@@ -215,6 +216,36 @@ def infer(
             )
 
         validate_parameters(requested[0])
+
+
+    # Optional feature database integration
+
+    feature_id = payload.get(
+        "parameters", {}
+    ).get("feature_id")
+
+    if feature_id is not None:
+
+        if not isinstance(feature_id, str) or not feature_id.strip():
+            raise HTTPException(400, "Invalid feature_id")
+
+        try:
+            features = load_features(feature_id)
+
+        except (psycopg.Error, KeyError):
+            raise HTTPException(
+                503, "Feature database unavailable"
+            )
+
+        if features is None:
+            raise HTTPException(404, "Features not found")
+
+        array = np.asarray(features, dtype=np.float32)
+
+        if array.shape != (784,) or not np.isfinite(array).all():
+            raise HTTPException(500, "Invalid stored features")
+
+        array = array.reshape(model.input_shape)
 
     # Выполняем inference
     with np.errstate(over="ignore", invalid="ignore"):

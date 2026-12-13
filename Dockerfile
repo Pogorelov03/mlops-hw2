@@ -11,7 +11,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 COPY requirements.txt .
 
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --timeout 120 --retries 10 -r requirements.txt
 
 COPY app/ ./app/
 COPY models/ ./models/
@@ -23,5 +23,8 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s \
     --start-period=10s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/v2/health/ready', timeout=3)"
+
+ARG MODEL_VERSION=1
+ENV MODEL_VERSION=${MODEL_VERSION}
 
 CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]

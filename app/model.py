@@ -1,4 +1,5 @@
 
+import os
 from pathlib import Path
 from threading import Lock
 
@@ -6,13 +7,17 @@ import numpy as np
 from onnx.reference import ReferenceEvaluator
 
 
-MODEL_NAME = "mnist"
-MODEL_VERSION = "1"
+MODEL_NAME = os.getenv("MODEL_NAME", "mnist")
+MODEL_VERSION = os.getenv("MODEL_VERSION", "1")
 
-MODEL_PATH = (
+DEFAULT_MODEL_PATH = (
     Path(__file__).resolve().parent.parent
     / "models"
     / "mnist.onnx"
+)
+
+MODEL_PATH = Path(
+    os.getenv("MODEL_PATH", str(DEFAULT_MODEL_PATH))
 )
 
 
