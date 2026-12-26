@@ -1,35 +1,40 @@
-
-transport: http
+db:
+  deployment: feature-db
+  keys:
+  - username
+  - password
+  - database
+  request: feature_request.json
+  mutate:
+  - sh
+  - -ec
+  - psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "UPDATE features SET pixels = array_fill(1.0::real, ARRAY[784]) WHERE feature_id = 'sample-1';"
+  before:
+  - -0.04485602676868439
+  - 0.007791661191731691
+  - 0.06810081750154495
+  - 0.02999374084174633
+  - -0.1264096349477768
+  - 0.14021874964237213
+  - -0.055284902453422546
+  - -0.04938381537795067
+  - 0.08432205021381378
+  - -0.05454041436314583
+  after:
+  - -1.7834080457687378
+  - -1.546523928642273
+  - -0.6232262849807739
+  - 0.8309600949287415
+  - -1.6586135625839233
+  - 1.6030704975128174
+  - 2.7646822929382324
+  - -3.4099059104919434
+  - 1.6252058744430542
+  - -0.16226574778556824
+  output: Plus214_Output_0
+  container: postgres
+hpa: true
 port: 8080
-request_path: inference_request.json
-model_name: mnist
-
-rolling_update:
-  enabled: true
-  image: ghcr.io/pogorelov03/mlops-hw2:v2@sha256:933983eb9e42375baae2975dac89100062a6ef38fed9eb875bef997e22077ec5
-  initial_version: "1"
-  updated_version: "2"
-
-hpa:
-  enabled: true
-  min_replicas: 2
-  max_replicas: 3
-  cpu_target: 70
-
-feature_db:
-  enabled: true
-  type: postgresql
-  service: feature-db
-  port: 5432
-  secret: inference-db
-  request_path: feature_request.json
-  table: features
-  feature_id: sample-1
-  update_sql: >
-    UPDATE features
-    SET pixels = array_fill(1.0::real, ARRAY[784])
-    WHERE feature_id = 'sample-1';
-  restore_sql: >
-    UPDATE features
-    SET pixels = array_fill(0.0::real, ARRAY[784])
-    WHERE feature_id = 'sample-1';
+request: inference_request.json
+transport: http
+updateImage: ghcr.io/pogorelov03/mlops-hw2:v2@sha256:933983eb9e42375baae2975dac89100062a6ef38fed9eb875bef997e22077ec5
